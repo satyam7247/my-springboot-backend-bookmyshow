@@ -59,6 +59,9 @@ public class PaymentService {
     @Value("${booking.time-zone:Asia/Kolkata}")
     private String bookingTimeZone = "Asia/Kolkata";
 
+    @Value("${booking.cancellation-fee-percent:10}")
+    private int cancellationFeePercent = 10;
+
     @PostConstruct
     void validateConfig() {
         if (razorpayKeyId == null || razorpayKeyId.isBlank()) {
@@ -339,10 +342,17 @@ public class PaymentService {
         }
 
         long expectedAmount = Math.round(booking.getTotalPrice() * 100.0d);
+        if (cancellationFeePercent < 0 || cancellationFeePercent > 99) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "Booking cancellation fee must be configured between 0 and 99 percent");
+        }
         if (expectedAmount <= 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Booking amount is invalid; refund cannot be created");
         }
+
+        long cancellationFee = Math.round(expectedAmount * cancellationFeePercent / 100.0d);
+        long refundDue = Math.max(1L, expectedAmount - cancellationFee);
 
         String encodedPaymentId = URLEncoder.encode(booking.getRazorpayPaymentId(), StandardCharsets.UTF_8);
         String paymentUrl = razorpayApiBaseUrl + "/payments/" + encodedPaymentId;
@@ -388,19 +398,19 @@ public class PaymentService {
                     "Could not check existing Razorpay refunds", e);
         }
 
-        if (alreadyRefunded == expectedAmount) {
+        if (alreadyRefunded > expectedAmount) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Existing Razorpay refunds exceed the booking amount");
+        }
+        if (alreadyRefunded >= refundDue) {
             if (existingRefundId != null) {
                 return existingRefundId;
             }
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
                     "Existing Razorpay refunds could not be reconciled");
         }
-        if (alreadyRefunded > expectedAmount) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "Existing Razorpay refunds exceed the booking amount");
-        }
 
-        long refundAmount = expectedAmount - alreadyRefunded;
+        long refundAmount = refundDue - alreadyRefunded;
         String payload;
         try {
             payload = objectMapper.writeValueAsString(Map.of("amount", refundAmount));

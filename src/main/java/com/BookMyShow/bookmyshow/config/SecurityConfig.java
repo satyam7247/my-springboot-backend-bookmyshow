@@ -55,7 +55,8 @@ public class SecurityConfig {
                                 writeSecurityError(response, 403, "Access denied")))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
-                        .requestMatchers(HttpMethod.POST, "/api/users/register", "/api/users/login").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/users/register", "/api/users/login",
+                                "/api/users/password-reset/request", "/api/users/password-reset/confirm").permitAll()
                         .requestMatchers(HttpMethod.GET,
                                 "/api/cities/**", "/api/movies/**", "/api/theaters/**",
                                 "/api/screens/**", "/api/seats/**", "/api/shows/**").permitAll()
