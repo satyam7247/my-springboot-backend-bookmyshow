@@ -12,6 +12,7 @@ import com.BookMyShow.bookmyshow.dto.BookingRequest;
 import com.BookMyShow.bookmyshow.dto.FoodItemRequest;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -21,8 +22,11 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.util.Comparator;
 
 @Service
 @RequiredArgsConstructor
@@ -46,6 +50,9 @@ public class BookingService {
     private final SeatRepositry seatRepositry;
     private final UserService userService;
     private final ShowService showService;
+
+    @Value("${booking.time-zone:Asia/Kolkata}")
+    private String bookingTimeZone;
 
     private BookingContext validateAndBuildContext(BookingRequest request, boolean lockShow) {
         if (request == null) {
@@ -226,6 +233,37 @@ public class BookingService {
         return bookingRepositry.findAll();
     }
 
+    /** Admin history keeps a booking visible until 24 hours after its show ends. */
+    @Transactional
+    public List<Booking> getAdminBookingHistory() {
+        ZoneId zone = ZoneId.of(bookingTimeZone);
+        ZonedDateTime now = ZonedDateTime.now(zone);
+        return bookingRepositry.findAll().stream()
+                .filter(booking -> isWithinAdminHistoryWindow(booking, now, zone))
+                .sorted(Comparator.comparing(Booking::getBookedAt,
+                        Comparator.nullsLast(Comparator.reverseOrder())))
+                .toList();
+    }
+
+    private boolean isWithinAdminHistoryWindow(Booking booking, ZonedDateTime now, ZoneId zone) {
+        Show show = booking == null ? null : booking.getShow();
+        if (show == null || show.getShowDate() == null || show.getStartTime() == null) return true;
+
+        java.time.LocalDateTime start = show.getShowDate().atTime(show.getStartTime());
+        java.time.LocalDateTime end;
+        if (show.getEndTime() != null) {
+            end = show.getShowDate().atTime(show.getEndTime());
+            if (!end.isAfter(start)) end = end.plusDays(1);
+        } else {
+            Integer duration = show.getMovie() == null ? null : show.getMovie().getDurationMinutes();
+            end = start.plusMinutes(duration != null && duration > 0 ? duration : 180);
+        }
+
+        ZonedDateTime expiresAt = end.atZone(zone).plusHours(24);
+        booking.setAdminHistoryExpiresAt(expiresAt.toOffsetDateTime());
+        return !now.isAfter(expiresAt);
+    }
+
     @Transactional
     public Booking cancelBooking(Long bookingId, String razorpayRefundId) {
         Booking booking = getBookingForCancellation(bookingId);
@@ -240,6 +278,7 @@ public class BookingService {
             booking.setRazorpayRefundId(razorpayRefundId);
         }
         booking.setStatus(BookingStatus.CANCELLED);
+        booking.setCancelledAt(java.time.LocalDateTime.now(ZoneId.of(bookingTimeZone)));
         return bookingRepositry.save(booking);
     }
 

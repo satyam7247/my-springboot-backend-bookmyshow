@@ -6,6 +6,7 @@ import jakarta.persistence.*;
 import lombok.*;
 
 import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 import java.util.List;
 
 @Entity
@@ -54,6 +55,11 @@ public class Booking {
     private BookingStatus status;
 
     private LocalDateTime bookedAt;
+
+    private LocalDateTime cancelledAt;
+
+    @Transient
+    private OffsetDateTime adminHistoryExpiresAt;
 
     @PrePersist
     private void onCreate(){

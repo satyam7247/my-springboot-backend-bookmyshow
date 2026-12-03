@@ -34,7 +34,7 @@ public class BookingController {
     @GetMapping
     public ResponseEntity<List<Booking>> getAllBookings(@AuthenticationPrincipal AuthenticatedUser user) {
         requireAdmin(user);
-        return ResponseEntity.ok(bookingService.getAllBookings());
+        return ResponseEntity.ok(bookingService.getAdminBookingHistory());
     }
 
     @GetMapping("/{id}")
