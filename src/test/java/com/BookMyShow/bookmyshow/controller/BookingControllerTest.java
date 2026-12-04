@@ -78,7 +78,7 @@ class BookingControllerTest {
     void anotherUserCannotCancelBooking() {
         ResponseStatusException exception = assertThrows(ResponseStatusException.class,
                 () -> bookingController.cancelBooking(
-                        20L, new AuthenticatedUser(11L, "Other", "other@example.com", "USER")
+                        20L, null, new AuthenticatedUser(11L, "Other", "other@example.com", "USER")
                 ));
 
         assertEquals(403, exception.getStatusCode().value());
