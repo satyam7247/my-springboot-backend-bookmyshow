@@ -5,6 +5,7 @@ import com.BookMyShow.bookmyshow.Entity.Seat;
 import com.BookMyShow.bookmyshow.Service.BookingService;
 import com.BookMyShow.bookmyshow.Service.PaymentService;
 import com.BookMyShow.bookmyshow.dto.BookingRequest;
+import com.BookMyShow.bookmyshow.dto.CancelSeatsRequest;
 import com.BookMyShow.bookmyshow.security.AuthenticatedUser;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
@@ -56,10 +57,14 @@ public class BookingController {
 
     @RequestMapping(value = "/{id}/cancel", method = {RequestMethod.PUT, RequestMethod.POST})
     public ResponseEntity<Booking> cancelBooking(@PathVariable Long id,
+                                                 @RequestBody(required = false) CancelSeatsRequest request,
                                                  @AuthenticationPrincipal AuthenticatedUser user) {
         Booking booking = bookingService.getBookingById(id);
         requireOwnerOrAdmin(booking, user);
-        return ResponseEntity.ok(paymentService.cancelBooking(id));
+        if (request == null || request.seatIds() == null || request.seatIds().isEmpty()) {
+            return ResponseEntity.ok(paymentService.cancelBooking(id));
+        }
+        return ResponseEntity.ok(paymentService.cancelSelectedSeats(id, request.seatIds()));
     }
 
     @GetMapping("/available-seats")
