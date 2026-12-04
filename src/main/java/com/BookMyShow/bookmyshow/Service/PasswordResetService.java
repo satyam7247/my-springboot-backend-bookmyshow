@@ -5,8 +5,8 @@ import com.BookMyShow.bookmyshow.Entity.UserEntity;
 import com.BookMyShow.bookmyshow.Repositry.AuthSessionRepositry;
 import com.BookMyShow.bookmyshow.Repositry.PasswordResetOtpRepositry;
 import com.BookMyShow.bookmyshow.Repositry.UserRepositry;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.json.JsonMapper;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
@@ -46,7 +46,7 @@ public class PasswordResetService {
     private final PasswordResetOtpRepositry otpRepositry;
     private final AuthSessionRepositry authSessionRepositry;
     private final PasswordEncoder passwordEncoder;
-    private final ObjectMapper objectMapper;
+    private final JsonMapper objectMapper;
 
     @Value("${brevo.api-key:}")
     private String brevoApiKey;
@@ -106,7 +106,7 @@ public class PasswordResetService {
             HttpResponse<String> response = HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() < 200 || response.statusCode() >= 300)
                 throw new IOException("Brevo email API returned HTTP " + response.statusCode());
-        } catch (JsonProcessingException error) {
+        } catch (JacksonException error) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
                     "Password reset email could not be prepared.", error);
         } catch (InterruptedException error) {

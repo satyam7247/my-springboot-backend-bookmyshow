@@ -12,7 +12,10 @@ import com.BookMyShow.bookmyshow.dto.BookingRequest;
 import com.BookMyShow.bookmyshow.dto.FoodItemRequest;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -20,7 +23,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 
@@ -47,6 +52,9 @@ public class BookingService {
     private final UserService userService;
     private final ShowService showService;
 
+    @Value("${booking.time-zone:Asia/Kolkata}")
+    private String bookingTimeZone = "Asia/Kolkata";
+
     private BookingContext validateAndBuildContext(BookingRequest request, boolean lockShow) {
         if (request == null) {
             throw new RuntimeException("Booking request is required");
@@ -65,6 +73,7 @@ public class BookingService {
         Show show = lockShow
                 ? showService.getShowForBooking(request.getShowId())
                 : showService.getShowById(request.getShowId());
+        validateShowHasNotStarted(show);
 
         List<Long> requestedSeatIds = new ArrayList<>(request.getSeatIds());
         Set<Long> uniqueSeatIds = new HashSet<>(requestedSeatIds);
@@ -102,6 +111,18 @@ public class BookingService {
         double totalPrice = seats.size() * show.getTicketPrice() + foodTotal;
 
         return new BookingContext(user, show, seats, foodItems, foodDeliveryTime, totalPrice);
+    }
+
+    private void validateShowHasNotStarted(Show show) {
+        if (show.getShowDate() == null || show.getStartTime() == null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Show date or start time is unavailable; booking cannot be created");
+        }
+        LocalDateTime showStart = LocalDateTime.of(show.getShowDate(), show.getStartTime());
+        if (!LocalDateTime.now(ZoneId.of(bookingTimeZone)).isBefore(showStart)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "This show has already started. Tickets can no longer be booked.");
+        }
     }
 
     private List<BookingFoodItem> buildFoodItems(List<FoodItemRequest> requestedItems) {
@@ -199,6 +220,7 @@ public class BookingService {
                 .foodItems(context.foodItems())
                 .foodDeliveryTime(context.foodDeliveryTime())
                 .totalPrice(context.totalPrice())
+                .originalTotalPrice(context.totalPrice())
                 .razorpayPaymentId(razorpayPaymentId)
                 .status(BookingStatus.CONFIRMED)
                 .build();
@@ -240,6 +262,39 @@ public class BookingService {
             booking.setRazorpayRefundId(razorpayRefundId);
         }
         booking.setStatus(BookingStatus.CANCELLED);
+        return bookingRepositry.save(booking);
+    }
+
+    @Transactional
+    public Booking cancelSelectedSeats(Long bookingId, List<Long> seatIds, double cancellationFee,
+                                       double cumulativeRefund, String razorpayRefundId) {
+        Booking booking = getBookingForCancellation(bookingId);
+        if (booking.getStatus() != BookingStatus.CONFIRMED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "This booking is no longer active");
+        }
+        Set<Long> selectedIds = new HashSet<>(seatIds);
+        if (selectedIds.isEmpty() || selectedIds.size() != seatIds.size() || selectedIds.contains(null)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Select valid seats to cancel");
+        }
+        List<Seat> currentSeats = booking.getSeats() == null ? new ArrayList<>() : new ArrayList<>(booking.getSeats());
+        Set<Long> activeIds = currentSeats.stream().map(Seat::getId).collect(java.util.stream.Collectors.toSet());
+        if (!activeIds.containsAll(selectedIds)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "One or more selected seats are no longer active");
+        }
+
+        List<Seat> remainingSeats = currentSeats.stream().filter(seat -> !selectedIds.contains(seat.getId())).toList();
+        booking.setSeats(new ArrayList<>(remainingSeats));
+        if (!remainingSeats.isEmpty() && booking.getShow() != null && booking.getShow().getTicketPrice() != null) {
+            long cancelledFarePaise = Math.round(booking.getShow().getTicketPrice() * selectedIds.size() * 100.0d);
+            long currentTotalPaise = Math.round((booking.getTotalPrice() == null ? 0 : booking.getTotalPrice()) * 100.0d);
+            booking.setTotalPrice(Math.max(0L, currentTotalPaise - cancelledFarePaise) / 100.0d);
+        }
+        booking.setCancellationFeeAmount(cancellationFee);
+        booking.setRefundAmount(cumulativeRefund);
+        if (razorpayRefundId != null && !razorpayRefundId.isBlank()) {
+            booking.setRazorpayRefundId(razorpayRefundId);
+        }
+        if (remainingSeats.isEmpty()) booking.setStatus(BookingStatus.CANCELLED);
         return bookingRepositry.save(booking);
     }
 

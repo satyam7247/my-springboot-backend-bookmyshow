@@ -44,6 +44,15 @@ public class Booking {
 
     private  Double totalPrice;
 
+    @Column(name = "original_total_price")
+    private Double originalTotalPrice;
+
+    @Column(name = "cancellation_fee_amount")
+    private Double cancellationFeeAmount;
+
+    @Column(name = "refund_amount")
+    private Double refundAmount;
+
     @Column(name = "razorpay_payment_id", unique = true)
     private String razorpayPaymentId;
 

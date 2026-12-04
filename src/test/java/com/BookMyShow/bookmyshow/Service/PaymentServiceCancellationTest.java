@@ -1,6 +1,7 @@
 package com.BookMyShow.bookmyshow.Service;
 
 import com.BookMyShow.bookmyshow.Entity.Booking;
+import com.BookMyShow.bookmyshow.Entity.Seat;
 import com.BookMyShow.bookmyshow.Entity.Show;
 import com.BookMyShow.bookmyshow.Enums.BookingStatus;
 import com.BookMyShow.bookmyshow.Repositry.PaymentIntentRepositry;
@@ -13,6 +14,7 @@ import tools.jackson.databind.json.JsonMapper;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneId;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -31,6 +33,7 @@ class PaymentServiceCancellationTest {
         bookingService = mock(BookingService.class);
         paymentService = new PaymentService(
                 bookingService,
+                mock(ShowWaitlistService.class),
                 mock(PaymentIntentRepositry.class),
                 JsonMapper.builder().build()
         );
@@ -49,14 +52,15 @@ class PaymentServiceCancellationTest {
     }
 
     @Test
-    void bookingCannotBeCancelledAfterShowtime() {
+    void unpaidBookingCanBeCancelledAfterShowtime() {
         Booking booking = bookingWithShow(LocalDate.now(ZoneId.of("Asia/Kolkata")).minusDays(1));
         when(bookingService.getBookingForCancellation(4L)).thenReturn(booking);
+        when(bookingService.cancelBooking(4L, null)).thenAnswer(invocation -> {
+            booking.setStatus(BookingStatus.CANCELLED);
+            return booking;
+        });
 
-        ResponseStatusException exception = assertThrows(ResponseStatusException.class,
-                () -> paymentService.cancelBooking(4L));
-        assertEquals(HttpStatus.CONFLICT, exception.getStatusCode());
-        verify(bookingService, never()).cancelBooking(4L, null);
+        assertEquals(BookingStatus.CANCELLED, paymentService.cancelBooking(4L).getStatus());
     }
 
     @Test
@@ -75,9 +79,11 @@ class PaymentServiceCancellationTest {
         return Booking.builder()
                 .id(4L)
                 .totalPrice(500.0)
+                .seats(List.of(Seat.builder().id(1L).build(), Seat.builder().id(2L).build()))
                 .show(Show.builder()
                         .showDate(date)
                         .startTime(LocalTime.of(20, 0))
+                        .ticketPrice(250.0)
                         .build())
                 .build();
     }

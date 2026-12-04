@@ -25,8 +25,6 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.HexFormat;
@@ -41,6 +39,7 @@ public class PaymentService {
     private static final String CURRENCY = "INR";
 
     private final BookingService bookingService;
+    private final ShowWaitlistService showWaitlistService;
     private final PaymentIntentRepositry paymentIntentRepositry;
     private final JsonMapper objectMapper;
     private final HttpClient httpClient = HttpClient.newBuilder()
@@ -55,9 +54,6 @@ public class PaymentService {
 
     @Value("${razorpay.api.base-url:" + DEFAULT_RAZORPAY_API_BASE_URL + "}")
     private String razorpayApiBaseUrl;
-
-    @Value("${booking.time-zone:Asia/Kolkata}")
-    private String bookingTimeZone = "Asia/Kolkata";
 
     @Value("${booking.cancellation-fee-percent:10}")
     private int cancellationFeePercent = 10;
@@ -308,28 +304,105 @@ public class PaymentService {
             return booking;
         }
 
-        if (booking.getShow() == null || booking.getShow().getShowDate() == null
-                || booking.getShow().getStartTime() == null) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "Show start time is unavailable; booking cannot be cancelled");
-        }
-        LocalDateTime showStart = LocalDateTime.of(
-                booking.getShow().getShowDate(),
-                booking.getShow().getStartTime()
-        );
-        if (!LocalDateTime.now(ZoneId.of(bookingTimeZone)).isBefore(showStart)) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "Bookings can only be cancelled before the show starts");
-        }
-
         String refundId = booking.getRazorpayRefundId();
-        if (booking.getRazorpayPaymentId() != null && refundId == null) {
-            refundId = refundCapturedPayment(booking);
+        long cancellationFee = 0;
+        long refundDue = 0;
+        if (booking.getRazorpayPaymentId() != null) {
+            if (booking.getTotalPrice() == null || !Double.isFinite(booking.getTotalPrice())
+                    || booking.getTotalPrice() <= 0) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "Booking amount is invalid; refund cannot be created");
+            }
+            if (cancellationFeePercent < 0 || cancellationFeePercent > 99) {
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                        "Booking cancellation fee must be configured between 0 and 99 percent");
+            }
+            long totalInPaise = Math.round(booking.getTotalPrice() * 100.0d);
+            if (booking.getShow() == null || booking.getShow().getTicketPrice() == null
+                    || !Double.isFinite(booking.getShow().getTicketPrice())
+                    || booking.getShow().getTicketPrice() <= 0
+                    || booking.getSeats() == null || booking.getSeats().isEmpty()) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "Ticket fare details are unavailable; refund cannot be calculated");
+            }
+            long ticketFareInPaise = Math.round(booking.getShow().getTicketPrice()
+                    * booking.getSeats().size() * 100.0d);
+            cancellationFee = Math.round(ticketFareInPaise * cancellationFeePercent / 100.0d);
+            long priorRefundPaise = Math.round((booking.getRefundAmount() == null ? 0 : booking.getRefundAmount()) * 100.0d);
+            refundDue = priorRefundPaise + Math.max(0L, totalInPaise - cancellationFee);
+            if (booking.getOriginalTotalPrice() == null) booking.setOriginalTotalPrice(booking.getTotalPrice());
+            if (refundDue > 0) refundId = refundCapturedPayment(booking, refundDue);
         }
-        return bookingService.cancelBooking(bookingId, refundId);
+        long priorFeePaise = Math.round((booking.getCancellationFeeAmount() == null ? 0 : booking.getCancellationFeeAmount()) * 100.0d);
+        booking.setCancellationFeeAmount((priorFeePaise + cancellationFee) / 100.0d);
+        booking.setRefundAmount(refundDue / 100.0d);
+        Booking cancelledBooking = bookingService.cancelBooking(bookingId, refundId);
+        if (cancelledBooking.getStatus() == BookingStatus.CANCELLED && cancelledBooking.getShow() != null) {
+            showWaitlistService.notifyOldestMatching(cancelledBooking.getShow().getId(),
+                    cancelledBooking.getSeats() == null ? 0 : cancelledBooking.getSeats().size());
+        }
+        return cancelledBooking;
     }
 
-    private String refundCapturedPayment(Booking booking) {
+    @Transactional
+    public Booking cancelSelectedSeats(Long bookingId, java.util.List<Long> requestedSeatIds) {
+        Booking booking = bookingService.getBookingForCancellation(bookingId);
+        if (booking.getStatus() != BookingStatus.CONFIRMED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "This booking is no longer active");
+        }
+        if (requestedSeatIds == null || requestedSeatIds.isEmpty()
+                || new java.util.HashSet<>(requestedSeatIds).size() != requestedSeatIds.size()
+                || requestedSeatIds.contains(null)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Select one or more valid seats to cancel");
+        }
+        java.util.Set<Long> activeSeatIds = booking.getSeats() == null ? java.util.Set.of()
+                : booking.getSeats().stream().map(com.BookMyShow.bookmyshow.Entity.Seat::getId)
+                .collect(java.util.stream.Collectors.toSet());
+        if (!activeSeatIds.containsAll(requestedSeatIds)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "One or more selected seats are no longer active");
+        }
+        if (booking.getShow() == null || booking.getShow().getTicketPrice() == null
+                || !Double.isFinite(booking.getShow().getTicketPrice()) || booking.getShow().getTicketPrice() <= 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Ticket fare details are unavailable");
+        }
+
+        long selectedFarePaise = Math.round(booking.getShow().getTicketPrice() * requestedSeatIds.size() * 100.0d);
+        long feePaise = 0;
+        long refundAdditionPaise = 0;
+        String refundId = booking.getRazorpayRefundId();
+        if (booking.getRazorpayPaymentId() != null) {
+            if (booking.getTotalPrice() == null || !Double.isFinite(booking.getTotalPrice())
+                    || booking.getTotalPrice() <= 0) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Booking amount is invalid; refund cannot be created");
+            }
+            if (cancellationFeePercent < 0 || cancellationFeePercent > 99) {
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                        "Booking cancellation fee must be configured between 0 and 99 percent");
+            }
+            feePaise = Math.round(selectedFarePaise * cancellationFeePercent / 100.0d);
+            boolean cancellingAllSeats = requestedSeatIds.size() == activeSeatIds.size();
+            long refundableBase = cancellingAllSeats
+                    ? Math.round(booking.getTotalPrice() * 100.0d)
+                    : selectedFarePaise;
+            refundAdditionPaise = Math.max(0L, refundableBase - feePaise);
+            long priorRefundPaise = Math.round((booking.getRefundAmount() == null ? 0 : booking.getRefundAmount()) * 100.0d);
+            long cumulativeRefundPaise = priorRefundPaise + refundAdditionPaise;
+            if (booking.getOriginalTotalPrice() == null) booking.setOriginalTotalPrice(booking.getTotalPrice());
+            if (refundAdditionPaise > 0) refundId = refundCapturedPayment(booking, cumulativeRefundPaise);
+        }
+
+        long priorFeePaise = Math.round((booking.getCancellationFeeAmount() == null ? 0 : booking.getCancellationFeeAmount()) * 100.0d);
+        long cumulativeRefundPaise = Math.round((booking.getRefundAmount() == null ? 0 : booking.getRefundAmount()) * 100.0d)
+                + refundAdditionPaise;
+        Booking updated = bookingService.cancelSelectedSeats(bookingId, requestedSeatIds,
+                (priorFeePaise + feePaise) / 100.0d, cumulativeRefundPaise / 100.0d, refundId);
+        if (updated.getShow() != null) {
+            showWaitlistService.notifyOldestMatching(updated.getShow().getId(), requestedSeatIds.size());
+        }
+        return updated;
+    }
+
+    private String refundCapturedPayment(Booking booking, long refundDue) {
         if (razorpayKeyId == null || razorpayKeyId.isBlank()
                 || razorpayKeySecret == null || razorpayKeySecret.isBlank()) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
@@ -341,18 +414,13 @@ public class PaymentService {
                     "Booking amount is invalid; refund cannot be created");
         }
 
-        long expectedAmount = Math.round(booking.getTotalPrice() * 100.0d);
-        if (cancellationFeePercent < 0 || cancellationFeePercent > 99) {
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
-                    "Booking cancellation fee must be configured between 0 and 99 percent");
-        }
-        if (expectedAmount <= 0) {
+        double originalAmount = booking.getOriginalTotalPrice() == null
+                ? booking.getTotalPrice() : booking.getOriginalTotalPrice();
+        long expectedAmount = Math.round(originalAmount * 100.0d);
+        if (expectedAmount <= 0 || refundDue <= 0 || refundDue > expectedAmount) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Booking amount is invalid; refund cannot be created");
         }
-
-        long cancellationFee = Math.round(expectedAmount * cancellationFeePercent / 100.0d);
-        long refundDue = Math.max(1L, expectedAmount - cancellationFee);
 
         String encodedPaymentId = URLEncoder.encode(booking.getRazorpayPaymentId(), StandardCharsets.UTF_8);
         String paymentUrl = razorpayApiBaseUrl + "/payments/" + encodedPaymentId;
