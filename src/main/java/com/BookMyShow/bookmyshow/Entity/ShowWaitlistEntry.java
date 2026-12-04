@@ -28,6 +28,9 @@ public class ShowWaitlistEntry {
     @Column(name = "seats_requested", nullable = false)
     private int seatsRequested;
 
+    @Column(name = "offered_seat_ids", length = 1000)
+    private String offeredSeatIds;
+
     @Column(nullable = false)
     private String status = "WAITING";
 

@@ -197,6 +197,10 @@ public class PaymentService {
             );
             com.BookMyShow.bookmyshow.Entity.Booking booking =
                     bookingService.createBooking(bookingRequest, request.getRazorpayPaymentId());
+            if (booking.getShow() != null && booking.getSeats() != null) {
+                showWaitlistService.expireOffersTakenBy(booking.getShow().getId(), booking.getSeats().stream()
+                        .map(com.BookMyShow.bookmyshow.Entity.Seat::getId).toList());
+            }
             paymentIntentRepositry.delete(pending);
             return booking;
         } catch (RuntimeException e) {
@@ -346,7 +350,9 @@ public class PaymentService {
         Booking cancelledBooking = bookingService.cancelBooking(bookingId, refundId);
         if (cancelledBooking.getStatus() == BookingStatus.CANCELLED && cancelledBooking.getShow() != null) {
             showWaitlistService.notifyOldestMatching(cancelledBooking.getShow().getId(),
-                    cancelledBooking.getSeats() == null ? 0 : cancelledBooking.getSeats().size());
+                    cancelledBooking.getSeats() == null ? java.util.List.of()
+                            : cancelledBooking.getSeats().stream()
+                            .map(com.BookMyShow.bookmyshow.Entity.Seat::getId).toList());
         }
         return cancelledBooking;
     }
@@ -406,7 +412,7 @@ public class PaymentService {
         Booking updated = bookingService.cancelSelectedSeats(bookingId, requestedSeatIds,
                 (priorFeePaise + feePaise) / 100.0d, cumulativeRefundPaise / 100.0d, refundId);
         if (updated.getShow() != null) {
-            showWaitlistService.notifyOldestMatching(updated.getShow().getId(), requestedSeatIds.size());
+            showWaitlistService.notifyOldestMatching(updated.getShow().getId(), requestedSeatIds);
         }
         return updated;
     }
