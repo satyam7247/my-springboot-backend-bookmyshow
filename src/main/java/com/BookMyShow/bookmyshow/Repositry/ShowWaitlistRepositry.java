@@ -11,6 +11,7 @@ import java.util.Optional;
 public interface ShowWaitlistRepositry extends JpaRepository<ShowWaitlistEntry, Long> {
     boolean existsByUserIdAndShowIdAndStatus(Long userId, Long showId, String status);
     List<ShowWaitlistEntry> findByUserIdOrderByCreatedAtDesc(Long userId);
+    List<ShowWaitlistEntry> findByShowIdAndStatus(Long showId, String status);
 
     @Query("SELECT entry FROM ShowWaitlistEntry entry WHERE entry.show.id = :showId "
             + "AND entry.status = 'WAITING' AND entry.seatsRequested <= :availableSeats "
